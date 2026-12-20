@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171717">
+  <title>Баланс сертификата</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f4f2ee; color: #202020; }
+    main { width: min(100%, 420px); padding: 30px 26px; background: #fff; border: 1px solid #e7e2d9; border-radius: 22px; box-shadow: 0 12px 38px rgba(25, 20, 10, .08); text-align: center; }
+    .brand { font-size: 12px; font-weight: 750; letter-spacing: .18em; color: #777; text-transform: uppercase; }
+    h1 { margin: 28px 0 8px; font-size: 18px; font-weight: 650; }
+    .id { color: #777; font-size: 13px; }
+    .balance { margin: 24px 0 6px; font-size: clamp(34px, 9vw, 48px); line-height: 1.1; font-weight: 750; letter-spacing: -.04em; overflow-wrap: anywhere; }
+    .label { color: #777; font-size: 13px; }
+    .message { min-height: 20px; margin-top: 24px; color: #777; font-size: 13px; }
+    .error { color: #a33b32; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">Ваш клуб</div>
+    <h1>Баланс сертификата</h1>
+    <div class="id" id="certificate-id"></div>
+    <div class="balance" id="balance">—</div>
+    <div class="label">Текущий остаток</div>
+    <div class="message" id="message">Загружаем информацию…</div>
+  </main>
+  <script>
+    // QR-ссылка имеет вид: https://ваш-сайт/?id=CERT-000125
+    const params = new URLSearchParams(window.location.search);
+    const id = (params.get('id') || '').trim();
+    const idNode = document.getElementById('certificate-id');
+    const balanceNode = document.getElementById('balance');
+    const messageNode = document.getElementById('message');
+    idNode.textContent = id ? `Сертификат № ${id}` : '';
+
+    function parseCsv(text) {
+      const firstLine = text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0] || '';
+      const delimiter = firstLine.includes(';') && !firstLine.includes(',') ? ';' : ',';
+      const rows = [];
+      let row = [], cell = '', quoted = false;
+      const input = text.replace(/^\uFEFF/, '');
+      for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        if (ch === '"') {
+          if (quoted && input[i + 1] === '"') { cell += '"'; i++; }
+          else quoted = !quoted;
+        } else if (ch === delimiter && !quoted) {
+          row.push(cell); cell = '';
+        } else if ((ch === '\n' || ch === '\r') && !quoted) {
+          if (ch === '\r' && input[i + 1] === '\n') i++;
+          row.push(cell); rows.push(row); row = []; cell = '';
+        } else cell += ch;
+      }
+      if (cell.length || row.length) { row.push(cell); rows.push(row); }
+      return rows.filter(r => r.some(v => v.trim() !== ''));
+    }
+
+    async function loadBalance() {
+      if (!id) {
+        messageNode.textContent = 'В ссылке не указан номер сертификата.';
+        messageNode.className = 'message error';
+        balanceNode.textContent = '';
+        return;
+      }
+      try {
+        const response = await fetch(`./balances.csv?v=${Date.now()}`, { cache: 'no-store' });
+        if (!response.ok) throw new Error('Не удалось загрузить таблицу балансов.');
+        const rows = parseCsv(await response.text());
+        if (!rows.length) throw new Error('Таблица балансов пока пустая.');
+        const headers = rows[0].map(v => v.trim().toLowerCase());
+        // Поддерживаются как русские заголовки из шаблона Excel, так и английские.
+        const idIndex = headers.findIndex(v => ['id', 'номер', 'номер сертификата'].includes(v));
+        const balanceIndex = headers.findIndex(v => ['current_balance', 'текущий остаток', 'остаток'].includes(v));
+        if (idIndex < 0 || balanceIndex < 0) throw new Error('Нужны столбцы «ID» и «Текущий остаток».');
+        const found = rows.slice(1).find(r => (r[idIndex] || '').trim() === id);
+        if (!found) throw new Error('Сертификат не найден. Проверьте номер или обратитесь к администратору клуба.');
+        const rawBalance = (found[balanceIndex] || '').trim();
+        const numericBalance = rawBalance.replace(/[\s₽€$]/g, '').replace(',', '.');
+        if (rawBalance && /^-?\d+(?:\.\d{1,2})?$/.test(numericBalance)) {
+          balanceNode.textContent = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(Number(numericBalance)) + ' ₽';
+        } else {
+          balanceNode.textContent = rawBalance || '0 ₽';
+        }
+        messageNode.textContent = 'Информация актуальна на момент открытия страницы.';
+        messageNode.className = 'message';
+      } catch (error) {
+        balanceNode.textContent = '';
+        messageNode.textContent = error.message || 'Не удалось загрузить баланс.';
+        messageNode.className = 'message error';
+      }
+    }
+    loadBalance();
+  </script>
+</body>
+</html>
